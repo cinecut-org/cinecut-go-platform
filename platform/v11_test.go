@@ -41,8 +41,8 @@ func TestRequireRole(t *testing.T) {
 	if c := serve(h, nil).Code; c != 401 {
 		t.Fatalf("anonymous: %d", c)
 	}
-	if c := serve(h, map[string]string{HeaderUserID: user, HeaderRoles: RoleContentManager}).Code; c != 403 {
-		t.Fatalf("content manager: %d", c)
+	if c := serve(h, map[string]string{HeaderUserID: user, HeaderRoles: RoleCustomer}).Code; c != 403 {
+		t.Fatalf("customer: %d", c)
 	}
 	if c := serve(h, map[string]string{HeaderUserID: user, HeaderRoles: "CUSTOMER,ADMIN"}).Code; c != 204 {
 		t.Fatalf("admin: %d", c)

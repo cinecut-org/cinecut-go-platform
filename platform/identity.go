@@ -23,11 +23,10 @@ const (
 // IdentityHeaders are the headers the gateway owns. It removes them from every incoming request.
 var IdentityHeaders = []string{HeaderUserID, HeaderProfileID, HeaderRoles, HeaderCountry, HeaderInternalToken}
 
-// Roles, as the monolith names them.
+// Roles: customers and admins (there is no content-manager role).
 const (
-	RoleCustomer       = "CUSTOMER"
-	RoleContentManager = "CONTENT_MANAGER"
-	RoleAdmin          = "ADMIN"
+	RoleCustomer = "CUSTOMER"
+	RoleAdmin    = "ADMIN"
 )
 
 // Identity is the caller, as the gateway described it.
