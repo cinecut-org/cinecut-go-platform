@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -19,11 +20,31 @@ func WriteJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// DecodeJSON reads one JSON value into v. Unknown fields are ignored (as Spring does). On failure it has already
-// written a 400 and returns false.
+// DecodeJSON reads exactly one JSON value into v. Unknown fields are ignored (as Spring does). A body of just null,
+// or with anything after the value, is refused. On failure it has already written a 400 and returns false.
 func DecodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxBodyBytes))
-	if err := dec.Decode(v); err != nil {
+	var raw json.RawMessage
+	err := dec.Decode(&raw)
+	if err == nil {
+		// one value only: the next token must be the end of the body
+		if _, next := dec.Token(); !errors.Is(next, io.EOF) {
+			var tooBig *http.MaxBytesError
+			if errors.As(next, &tooBig) {
+				err = next
+			} else {
+				WriteError(w, http.StatusBadRequest, "INVALID_INPUT", "The request body must be a single JSON value.")
+				return false
+			}
+		}
+	}
+	if err == nil && bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		err = io.EOF
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, v)
+	}
+	if err != nil {
 		msg := "The request body is not valid JSON."
 		var tooBig *http.MaxBytesError
 		switch {
@@ -56,7 +77,12 @@ func (t LocalTime) MarshalJSON() ([]byte, error) {
 	return json.Marshal(t.UTC().Format(localLayout))
 }
 
+// UnmarshalJSON reads null as the zero time (marshalled back as null).
 func (t *LocalTime) UnmarshalJSON(b []byte) error {
+	if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
+		t.Time = time.Time{}
+		return nil
+	}
 	var s string
 	if err := json.Unmarshal(b, &s); err != nil {
 		return err
