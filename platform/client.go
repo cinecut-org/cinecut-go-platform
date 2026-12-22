@@ -10,13 +10,25 @@ import (
 // was answered 502, 503 or 504, is tried again twice (after 100 ms and 300 ms) while its context allows. Other
 // methods are never repeated: the service may have acted on them. Services still set X-Internal-Token themselves.
 func InternalHTTPClient(timeout time.Duration) *http.Client {
-	return &http.Client{Timeout: timeout, Transport: &internalTransport{base: http.DefaultTransport}}
+	return &http.Client{Timeout: timeout, Transport: &internalTransport{base: internalBase}}
 }
 
-// InternalTransport wraps base (nil: http.DefaultTransport) the same way, for a client built elsewhere.
+// internalBase keeps more idle connections to a service than Go's two: these clients call a handful of hosts many
+// times at once, and every connection over the limit was closed after one use and opened again for the next call.
+var internalBase = func() http.RoundTripper {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok { // replaced by the program
+		return http.DefaultTransport
+	}
+	t := base.Clone()
+	t.MaxIdleConns, t.MaxIdleConnsPerHost = 256, 64
+	return t
+}()
+
+// InternalTransport wraps base (nil: the one InternalHTTPClient uses) the same way, for a client built elsewhere.
 func InternalTransport(base http.RoundTripper) http.RoundTripper {
 	if base == nil {
-		base = http.DefaultTransport
+		base = internalBase
 	}
 	return &internalTransport{base: base}
 }

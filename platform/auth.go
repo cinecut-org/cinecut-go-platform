@@ -35,16 +35,30 @@ func RequireRole(roles ...string) func(http.Handler) http.Handler {
 }
 
 // InternalOnly guards /internal/** endpoints: the caller must send the shared INTERNAL_API_TOKEN. An empty token
-// configures nothing and refuses every call, so a forgotten variable fails closed.
+// configures nothing and refuses every call, so a forgotten variable fails closed (InternalCaller).
 func InternalOnly(token string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			given := r.Header.Get(HeaderInternalToken)
-			if token == "" || subtle.ConstantTimeCompare([]byte(given), []byte(token)) != 1 {
+			if !InternalCaller(r.Header.Get(HeaderInternalToken), token) {
 				WriteError(w, http.StatusForbidden, "ACCESS_DENIED", "internal endpoint")
 				return
 			}
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// InternalCaller: is the X-Internal-Token a request came with this deployment's? While the token is being changed,
+// INTERNAL_API_TOKEN_PREVIOUS is accepted too, so that services restarted with the new one and services that still send
+// the old one understand each other (cinecut-deploy/local/rotate-secrets.ps1). No token is configured: nobody is.
+func InternalCaller(given, token string) bool {
+	if token == "" || given == "" {
+		return false
+	}
+	previous := Getenv("INTERNAL_API_TOKEN_PREVIOUS", "")
+	return sameToken(given, token) || previous != "" && sameToken(given, previous)
+}
+
+func sameToken(given, want string) bool {
+	return subtle.ConstantTimeCompare([]byte(given), []byte(want)) == 1
 }

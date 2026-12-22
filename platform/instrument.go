@@ -84,6 +84,21 @@ func quiet(path string) bool {
 	return path == "/healthz" || path == "/readyz" || path == "/metrics"
 }
 
+// loggable is a request's path as the log may have it. A playback link carries its own access (/stream/{token}/...):
+// who reads the log could play the title until the link runs out, so the token is left out.
+func loggable(path string) string {
+	const links = "/stream/"
+	i := strings.Index(path, links)
+	if i < 0 {
+		return path
+	}
+	rest := path[i+len(links):]
+	if j := strings.IndexByte(rest, '/'); j >= 0 {
+		return path[:i] + links + "***" + rest[j:]
+	}
+	return path[:i] + links + "***"
+}
+
 // Instrument wraps a service's handler (Serve does it):
 //   - X-Request-Id: the gateway's, when valid, else a new one; on the request (handlers and RequestIDFrom see it) and
 //     on the answer. InternalHTTPClient sends it on to the services this one calls;
@@ -123,7 +138,7 @@ func Instrument(service string, next http.Handler) http.Handler {
 			if !quiet(r.URL.Path) {
 				m.observe(r.Method, status, took)
 				if logAccess {
-					slog.Info("request", "method", r.Method, "path", r.URL.Path, "status", status, "bytes", sw.bytes,
+					slog.Info("request", "method", r.Method, "path", loggable(r.URL.Path), "status", status, "bytes", sw.bytes,
 						"ms", took.Milliseconds(), "request_id", id)
 				}
 			}
