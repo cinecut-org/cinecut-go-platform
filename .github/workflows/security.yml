@@ -1,0 +1,26 @@
+# Known security problems in the libraries this service is built from: on every change, and twice a week, because new ones
+# are found in libraries that did not change. Red means that a fixed version is waiting: see
+# cinecut-deploy/security/README.md. It does not hold back the ci workflow or an image.
+name: security
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "31 2 * * 1,4"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  libraries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      # go.sum comes from go-sums.ps1; without one the modules are what is found today
+      - run: if [ -f go.sum ]; then go mod download && go mod verify; else go mod tidy; fi
+      # Go's own checker: only problems in code this service really calls, Go itself included
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...

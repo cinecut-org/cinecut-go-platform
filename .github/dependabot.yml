@@ -1,0 +1,23 @@
+# Update requests from GitHub's Dependabot. Fixes for known security problems come at once, whatever this says, when
+# "Dependabot security updates" are on (check-libraries.ps1 -TurnOnAlerts does it). The rest once a month, in one request
+# per kind, so that no library falls years behind.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      all:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    open-pull-requests-limit: 4
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      all:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    open-pull-requests-limit: 4
