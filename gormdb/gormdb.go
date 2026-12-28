@@ -50,6 +50,12 @@ func (l answersNotErrors) LogMode(level logger.LogLevel) logger.Interface {
 	return answersNotErrors{l.Interface.LogMode(level)}
 }
 
+// ParamsFilter takes the values out of a query before it is logged. GORM asks the logger it was given for this, and what is
+// embedded here is only the interface, without it: the wrapper has to have its own, or every value is in the log.
+func (answersNotErrors) ParamsFilter(_ context.Context, sql string, _ ...any) (string, []any) {
+	return sql, nil
+}
+
 func (l answersNotErrors) Trace(ctx context.Context, begin time.Time, fc func() (string, int64), err error) {
 	if IsDuplicateKey(err) {
 		err = nil

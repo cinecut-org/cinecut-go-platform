@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 
 	"github.com/cinecut-org/cinecut-go-platform/platform"
 )
@@ -18,6 +19,19 @@ type row struct {
 }
 
 func (row) TableName() string { return "gormdb_check" }
+
+// The logger the services get is asked by GORM to take the values out of a query (user ids, email addresses, numbers).
+func TestQueriesAreLoggedWithoutTheirValues(t *testing.T) {
+	var l any = answersNotErrors{}
+	filter, ok := l.(gorm.ParamsFilter)
+	if !ok {
+		t.Fatal("GORM does not ask this logger: every value would be in the log")
+	}
+	sql, values := filter.ParamsFilter(context.Background(), "SELECT * FROM users WHERE phone = $1", "+919812300001")
+	if sql != "SELECT * FROM users WHERE phone = $1" || len(values) != 0 {
+		t.Fatal(sql, values)
+	}
+}
 
 func TestOpenTimesAndErrors(t *testing.T) {
 	url := os.Getenv("TEST_DATABASE_URL")
