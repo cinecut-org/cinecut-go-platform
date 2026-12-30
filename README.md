@@ -3,7 +3,7 @@
 Shared Go plumbing for the CineCut services.
 
 ```
-go get github.com/cinecut-org/cinecut-go-platform@v1.5.0
+go get github.com/cinecut-org/cinecut-go-platform@v1.6.0
 ```
 
 | | |
@@ -31,9 +31,14 @@ Releases are git tags (`v1.0.0`, `v1.1.0`, ...). Services upgrade when they choo
 so service builds (Docker, CI) can fetch it without credentials; if you make it private, every service build needs a
 token and `GOPRIVATE=github.com/cinecut-org/*`.
 
-**v1.5.0** must be tagged and pushed before the services can be built from GitHub (their own Dockerfiles and CI):
-`.\commit-all.ps1` does both (its default tag is v1.5.0). Every Go service is on v1.5.0. The local stack builds against
+**v1.6.0** must be tagged and pushed before the services can be built from GitHub (their own Dockerfiles and CI):
+`.\commit-all.ps1` does both (its default tag is v1.6.0). Every Go service is on v1.6.0. The local stack builds against
 this folder, so it works before the tag exists.
+
+## v1.6.0
+
+- `DecodeJSON`, `DecodeOptionalJSON`: 400 for a body that names a field twice (also as `planId` and `PlanID`), and for text that is
+  not UTF-8. Read with `encoding/json/v2`; everything else is read as before. Needs Go 1.27. `DecodeJSONAnyText` stays as it was.
 
 ## v1.5.0
 

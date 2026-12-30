@@ -3,12 +3,15 @@ package platform
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // MaxBodyBytes caps a JSON request body.
@@ -30,6 +33,8 @@ func WriteJSON(w http.ResponseWriter, status int, v any) {
 
 // DecodeJSON reads exactly one JSON value into v. Unknown fields are ignored (as Spring does). A body of just null,
 // with anything after the value, or with a zero character (\u0000) in a text, which Postgres cannot store, is refused.
+// So is one that names a field twice, also as "planId" and "PlanID": whoever checks such a request before us (the gateway,
+// a log, a person) may see one value where we would take the other. And so are texts that are not UTF-8.
 // On failure it has already written the answer (400, or 413 for a body over MaxBodyBytes) and returns false.
 func DecodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	return decodeJSON(w, r, v, false, false)
@@ -60,6 +65,9 @@ func zeroCharacter(raw []byte) bool {
 	return false
 }
 
+// asSent reads JSON as encoding/json always did, but takes nothing that can be read in two ways.
+var asSent = jsonv2.JoinOptions(json.DefaultOptionsV1(), jsontext.AllowDuplicateNames(false))
+
 func decodeJSON(w http.ResponseWriter, r *http.Request, v any, optional, anyText bool) bool {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxBodyBytes))
 	var raw json.RawMessage
@@ -89,8 +97,15 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any, optional, anyText
 		WriteError(w, http.StatusBadRequest, "INVALID_INPUT", "The request body contains a character that is not allowed.")
 		return false
 	}
-	if err == nil {
+	if err == nil && anyText {
 		err = json.Unmarshal(raw, v)
+	} else if err == nil {
+		// half an emoji, which a browser that cuts a text sends as \ud83c, is no reason to refuse: it becomes a � as always
+		if !utf8.Valid(raw) {
+			WriteError(w, http.StatusBadRequest, "INVALID_INPUT", "The request body contains text that is not valid UTF-8.")
+			return false
+		}
+		err = jsonv2.Unmarshal(raw, v, asSent)
 	}
 	if err != nil {
 		msg := "The request body is not valid JSON."
@@ -101,6 +116,8 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any, optional, anyText
 			return false
 		case errors.Is(err, io.EOF):
 			msg = "The request body is empty."
+		case strings.Contains(err.Error(), jsontext.ErrDuplicateName.Error()): // the old kind of error, which wraps nothing
+			msg = "The request body contains the same field twice."
 		case strings.Contains(err.Error(), "cannot unmarshal"):
 			msg = "A field in the request body has the wrong type."
 		}
