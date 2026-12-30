@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"time"
 )
@@ -84,8 +85,10 @@ type Delivery[T any] struct {
 
 // Deliver sends a batch in one call. When the service refuses the batch for good, every item is sent alone, so that
 // only the ones it refuses are set aside and not the good ones next to them. separately sends each item alone from the
-// start: for a batch that keeps failing with a 5xx, which one bad item can cause; the others then go through. A service
-// that cannot be reached, or that refuses the token, ends the pass: the rest waits.
+// start: for a batch that keeps failing, which one bad item can cause (a 5xx, or no answer in time); the others then go
+// through. Is it the item or the service? After two failures in a row the last item is sent: if that fails too, it is the
+// service, and the pass ends. It also ends, at once, when the service cannot be connected to, refuses the token or asks
+// for fewer calls, and after maxBad failures. What was not delivered waits.
 func Deliver[T any](items []T, separately bool, send func([]T) error) Delivery[T] {
 	var out Delivery[T]
 	if len(items) == 0 {
@@ -106,27 +109,58 @@ func Deliver[T any](items []T, separately bool, send func([]T) error) Delivery[T
 			return out
 		}
 	}
-	for i := range items {
+	// each: sends one item alone, and says whether the pass may go on after it.
+	inARow, bad := 0, 0
+	each := func(i int) bool {
 		one := items[i : i+1]
 		err := send(one)
 		var answered *Answered
 		switch {
 		case err == nil:
 			out.Delivered = append(out.Delivered, one...)
-			continue
+			inARow = 0
+			return true
 		case errors.As(err, &answered) && answered.Final:
 			out.Refused = append(out.Refused, Refused[T]{items[i], err})
-			continue
+			inARow = 0
+			return true
 		}
+		out.Waiting = append(out.Waiting, one...)
 		if out.Err == nil {
 			out.Err = err
 		}
-		if answered != nil && answered.Status == http.StatusInternalServerError {
-			out.Waiting = append(out.Waiting, one...) // this one's fault, perhaps: the others are tried
-			continue
+		inARow++
+		bad++
+		return perhapsTheItem(err)
+	}
+	last := len(items)
+	for i := 0; i < last; i++ {
+		goOn := each(i)
+		if goOn && inARow == 2 && i+1 < last {
+			last-- // the last item tells whether the service takes anything at all
+			goOn = each(last) && inARow == 0
 		}
-		out.Waiting = append(out.Waiting, items[i:]...)
-		return out
+		if !goOn || bad >= maxBad {
+			out.Waiting = append(out.Waiting, items[i+1:last]...)
+			return out
+		}
 	}
 	return out
+}
+
+// maxBad: failures in one pass after which the rest waits for the next one.
+const maxBad = 10
+
+// perhapsTheItem: can this failure be about the item that was sent (it takes the service too long, or trips it)? Not
+// when there was no connection at all, nor when the answer is about the caller: the next item would fare no better.
+func perhapsTheItem(err error) bool {
+	var answered *Answered
+	if errors.As(err, &answered) {
+		return answered.Status >= 500 || answered.Status == http.StatusRequestTimeout
+	}
+	var netErr *net.OpError
+	if errors.As(err, &netErr) && netErr.Op == "dial" {
+		return false
+	}
+	return !errors.Is(err, context.Canceled)
 }

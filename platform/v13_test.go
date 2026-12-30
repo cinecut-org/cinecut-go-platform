@@ -51,10 +51,10 @@ func TestDecodeJSONTakesExactlyOneValue(t *testing.T) {
 		}
 	}
 	big := `{"a":"` + strings.Repeat("x", MaxBodyBytes) + `"}`
-	if code, msg, _ := decode(big); code != 400 || !strings.Contains(msg, "too large") {
+	if code, msg, _ := decode(big); code != 413 || !strings.Contains(msg, "too large") {
 		t.Fatalf("%d %s", code, msg)
 	}
-	if code, msg, _ := decode(`{"a":1}` + strings.Repeat(" ", MaxBodyBytes)); code != 400 || !strings.Contains(msg, "too large") {
+	if code, msg, _ := decode(`{"a":1}` + strings.Repeat(" ", MaxBodyBytes)); code != 413 || !strings.Contains(msg, "too large") {
 		t.Fatalf("trailing padding past the limit: %d %s", code, msg)
 	}
 }
@@ -210,7 +210,7 @@ func TestInternalHTTPClient(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := calls.Add(1)
 		gotID.Store(r.Header.Get(HeaderRequestID))
-		if r.URL.Path == "/flaky" && n < 3 {
+		if r.URL.Path == "/flaky" && n < 2 {
 			w.WriteHeader(503)
 			return
 		}
@@ -233,16 +233,16 @@ func TestInternalHTTPClient(t *testing.T) {
 		_ = res.Body.Close()
 		return res.StatusCode
 	}
-	if code := get("/flaky", "GET"); code != 200 || calls.Load() != 3 || gotID.Load() != "req-42" {
+	if code := get("/flaky", "GET"); code != 200 || calls.Load() != 2 || gotID.Load() != "req-42" {
 		t.Fatalf("%d after %d calls, id %v", code, calls.Load(), gotID.Load())
 	}
-	if code := get("/down", "GET"); code != 502 || calls.Load() != 3 {
-		t.Fatalf("gives up after three tries: %d %d", code, calls.Load())
+	if code := get("/down", "GET"); code != 502 || calls.Load() != 2 {
+		t.Fatalf("gives up after two tries: %d %d", code, calls.Load())
 	}
 	if code := get("/down", "POST"); code != 502 || calls.Load() != 1 {
 		t.Fatalf("a POST is never repeated: %d %d", code, calls.Load())
 	}
-	// nothing listens: GET is tried three times, then the error
+	// nothing listens: GET is tried twice, then the error
 	dead := httptest.NewServer(http.NotFoundHandler())
 	dead.Close()
 	r, _ := http.NewRequestWithContext(ctx, "GET", dead.URL, nil)

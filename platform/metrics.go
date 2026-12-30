@@ -60,7 +60,19 @@ func RegisterPool(service, name string, pool *pgxpool.Pool) {
 	m.pools[name] = pool
 }
 
+// methodLabel: a method somebody made up is counted as OTHER, or every one of them would be a series of its own, kept for
+// as long as the process runs.
+func methodLabel(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete,
+		http.MethodOptions:
+		return method
+	}
+	return "OTHER"
+}
+
 func (m *Metrics) observe(method string, status int, took time.Duration) {
+	method = methodLabel(method)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.requests[method+" "+strconv.Itoa(status)]++

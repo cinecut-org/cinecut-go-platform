@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -13,16 +14,53 @@ import (
 // MaxBodyBytes caps a JSON request body.
 const MaxBodyBytes = 1 << 20
 
-// WriteJSON writes v as JSON with the given status.
+// WriteJSON writes v as JSON with the given status. A v that cannot be written as JSON is a mistake in the program: it
+// is logged and answered 500, not an empty 200.
 func WriteJSON(w http.ResponseWriter, status int, v any) {
+	var b bytes.Buffer
+	if err := json.NewEncoder(&b).Encode(v); err != nil {
+		slog.Error("an answer could not be written as JSON", "err", err)
+		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Something went wrong. Please try again later.")
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_, _ = w.Write(b.Bytes())
 }
 
 // DecodeJSON reads exactly one JSON value into v. Unknown fields are ignored (as Spring does). A body of just null,
-// or with anything after the value, is refused. On failure it has already written a 400 and returns false.
+// with anything after the value, or with a zero character (\u0000) in a text, which Postgres cannot store, is refused.
+// On failure it has already written the answer (400, or 413 for a body over MaxBodyBytes) and returns false.
 func DecodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	return decodeJSON(w, r, v, false, false)
+}
+
+// DecodeOptionalJSON is DecodeJSON for a body that may be left out (a DELETE's): v stays as it is then.
+func DecodeOptionalJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	return decodeJSON(w, r, v, true, false)
+}
+
+// DecodeJSONAnyText is DecodeJSON for a route that takes texts as they are and deals with zero characters itself (the
+// audit trail: a record is never refused for what somebody typed).
+func DecodeJSONAnyText(w http.ResponseWriter, r *http.Request, v any) bool {
+	return decodeJSON(w, r, v, false, true)
+}
+
+// zeroCharacter: is there an escaped zero character in this JSON? (\\u0000, with the backslash itself escaped, is none.)
+func zeroCharacter(raw []byte) bool {
+	for i := 0; i+1 < len(raw); i++ {
+		if raw[i] != '\\' {
+			continue
+		}
+		if bytes.HasPrefix(raw[i:], []byte(`\u0000`)) {
+			return true
+		}
+		i++ // what is escaped
+	}
+	return false
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, v any, optional, anyText bool) bool {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxBodyBytes))
 	var raw json.RawMessage
 	err := dec.Decode(&raw)
@@ -38,8 +76,18 @@ func DecodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 			}
 		}
 	}
+	if optional && err == io.EOF { // no body at all
+		return true
+	}
 	if err == nil && bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		if optional {
+			return true
+		}
 		err = io.EOF
+	}
+	if err == nil && !anyText && zeroCharacter(raw) {
+		WriteError(w, http.StatusBadRequest, "INVALID_INPUT", "The request body contains a character that is not allowed.")
+		return false
 	}
 	if err == nil {
 		err = json.Unmarshal(raw, v)
@@ -49,7 +97,8 @@ func DecodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 		var tooBig *http.MaxBytesError
 		switch {
 		case errors.As(err, &tooBig):
-			msg = "The request body is too large."
+			WriteError(w, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "The request body is too large.")
+			return false
 		case errors.Is(err, io.EOF):
 			msg = "The request body is empty."
 		case strings.Contains(err.Error(), "cannot unmarshal"):

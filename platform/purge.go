@@ -22,6 +22,13 @@ const purgeBatch = 5000
 
 // PurgeOnce deletes the rows that are too old, a few thousand at a time (short locks, whatever has piled up).
 func PurgeOnce(ctx context.Context, pool *pgxpool.Pool, p Purge) (int64, error) {
+	return purge(ctx, p, func(ctx context.Context, statement string, before time.Time) (int64, error) {
+		done, err := pool.Exec(ctx, statement, before)
+		return done.RowsAffected(), err
+	})
+}
+
+func purge(ctx context.Context, p Purge, exec func(context.Context, string, time.Time) (int64, error)) (int64, error) {
 	where := ""
 	if p.Where != "" {
 		where = " AND (" + p.Where + ")"
@@ -31,12 +38,12 @@ func PurgeOnce(ctx context.Context, pool *pgxpool.Pool, p Purge) (int64, error) 
 	before := time.Now().UTC().Add(-p.Keep)
 	var total int64
 	for {
-		done, err := pool.Exec(ctx, statement, before)
+		n, err := exec(ctx, statement, before)
 		if err != nil {
 			return total, err
 		}
-		total += done.RowsAffected()
-		if done.RowsAffected() < purgeBatch {
+		total += n
+		if n < purgeBatch {
 			return total, nil
 		}
 	}
@@ -53,19 +60,30 @@ func RunPurges(ctx context.Context, pool *pgxpool.Pool, purges ...Purge) {
 		case <-time.After(wait):
 		}
 		wait = 6 * time.Hour
-		_, err := RunExclusive(ctx, pool, "purge", func(ctx context.Context) error {
-			for _, p := range purges {
-				n, err := PurgeOnce(ctx, pool, p)
-				if err != nil {
-					slog.Warn("could not clean a table", "table", p.Table, "err", err)
-				} else if n > 0 {
-					slog.Info("old rows deleted", "table", p.Table, "rows", n)
-				}
-			}
-			return nil
-		})
-		if err != nil {
+		if err := purgeAll(ctx, pool, purges); err != nil && ctx.Err() == nil {
 			slog.Warn("could not start the clean-up of old rows", "err", err)
 		}
 	}
+}
+
+// purgeAll cleans the tables once, unless another instance is at it. It deletes on the connection that holds the lock:
+// one is enough, and when it breaks the deleting ends with the lock.
+func purgeAll(ctx context.Context, pool *pgxpool.Pool, purges []Purge) error {
+	conn, err := takeLock(ctx, pool, "purge")
+	if err != nil || conn == nil {
+		return err
+	}
+	defer freeLock(conn, "purge")
+	for _, p := range purges {
+		n, err := purge(ctx, p, func(ctx context.Context, statement string, before time.Time) (int64, error) {
+			done, err := conn.Exec(ctx, statement, before)
+			return done.RowsAffected(), err
+		})
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("could not clean a table", "table", p.Table, "err", err)
+		} else if n > 0 {
+			slog.Info("old rows deleted", "table", p.Table, "rows", n)
+		}
+	}
+	return nil
 }

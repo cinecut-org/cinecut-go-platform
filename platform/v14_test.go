@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"slices"
 	"sync/atomic"
@@ -60,7 +61,10 @@ func TestOneBadEventDoesNotTakeTheOthersWithIt(t *testing.T) {
 	}
 	// the service cannot be reached: the rest is not tried
 	calls = 0
-	out = Deliver([]int{1, 2, 3}, true, func([]int) error { calls++; return errors.New("connection refused") })
+	out = Deliver([]int{1, 2, 3}, true, func([]int) error {
+		calls++
+		return &url.Error{Op: "Post", Err: &net.OpError{Op: "dial", Err: errors.New("connection refused")}}
+	})
 	if len(out.Waiting) != 3 || calls != 1 {
 		t.Fatalf("%+v after %d calls", out, calls)
 	}
@@ -106,9 +110,11 @@ func TestTheOldTokenWorksWhileItIsChanged(t *testing.T) {
 func TestPlaybackLinksAreNotLogged(t *testing.T) {
 	for path, want := range map[string]string{
 		"/stream/abc.def/movies/1/manifests/master.m3u8": "/stream/***/movies/1/manifests/master.m3u8",
-		"/stream/abc":        "/stream/***",
-		"/movies/1":          "/movies/1",
-		"/api/v1/stream/a/b": "/api/v1/stream/***/b",
+		"/stream/abc":                            "/stream/***",
+		"/drm/licenses/abc.def/movies/1":         "/drm/licenses/***/movies/1",
+		"/drm/license/clearkey/abc.def/movies/1": "/drm/license/clearkey/***/movies/1",
+		"/movies/1":                              "/movies/1",
+		"/api/v1/stream/a/b":                     "/api/v1/stream/***/b",
 	} {
 		if got := loggable(path); got != want {
 			t.Errorf("%s: %s", path, got)

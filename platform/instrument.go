@@ -2,10 +2,14 @@ package platform
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -84,20 +88,54 @@ func quiet(path string) bool {
 	return path == "/healthz" || path == "/readyz" || path == "/metrics"
 }
 
-// loggable is a request's path as the log may have it. A playback link carries its own access (/stream/{token}/...):
-// who reads the log could play the title until the link runs out, so the token is left out.
+// tokenAfter: where a playback link's token stands in a path, right after one of these (the gateway has the same list).
+var tokenAfter = []string{"/stream/", "/drm/licenses/", "/drm/license/clearkey/"}
+
+// loggable is a request's path as the log may have it. A playback link carries its own access (/stream/{token}/..., and
+// the same token in a licence address): who reads the log could play the title until the link runs out, so the token is
+// left out.
 func loggable(path string) string {
-	const links = "/stream/"
-	i := strings.Index(path, links)
-	if i < 0 {
-		return path
+	for _, before := range tokenAfter {
+		i := strings.Index(path, before)
+		if i < 0 {
+			continue
+		}
+		rest := path[i+len(before):]
+		if j := strings.IndexByte(rest, '/'); j >= 0 {
+			return path[:i] + before + "***" + rest[j:]
+		}
+		return path[:i] + before + "***"
 	}
-	rest := path[i+len(links):]
-	if j := strings.IndexByte(rest, '/'); j >= 0 {
-		return path[:i] + links + "***" + rest[j:]
-	}
-	return path[:i] + links + "***"
+	return path
 }
+
+// storable: can the text be kept in Postgres, which takes only valid UTF-8 and no zero character?
+func storable(s string) bool { return utf8.ValidString(s) && strings.IndexByte(s, 0) < 0 }
+
+// storableAddress: the same for the path and the query of a request.
+func storableAddress(r *http.Request) bool {
+	if !storable(r.URL.Path) || !storable(r.URL.RawQuery) {
+		return false
+	}
+	if !strings.Contains(r.URL.RawQuery, "%") {
+		return true
+	}
+	for name, values := range r.URL.Query() {
+		if !storable(name) {
+			return false
+		}
+		for _, v := range values {
+			if !storable(v) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// StatusGone is how a request counts that its caller gave up before the answer (nginx's 499): it is neither a success
+// nor the service's error.
+const StatusGone = 499
 
 // Instrument wraps a service's handler (Serve does it):
 //   - X-Request-Id: the gateway's, when valid, else a new one; on the request (handlers and RequestIDFrom see it) and
@@ -105,7 +143,10 @@ func loggable(path string) string {
 //   - an access log line per request (method, path, status, bytes, milliseconds, request id); ACCESS_LOG=false turns
 //     it off, and /healthz, /readyz and /metrics are never logged;
 //   - GET /metrics: requests and their durations, in the Prometheus text format (see Metrics);
-//   - GET /readyz answers 503 while the process drains (Draining), whatever the service's own answer would be.
+//   - GET /readyz answers 503 while the process drains (Draining), whatever the service's own answer would be;
+//   - a crash in a handler is logged and answered 500 (cut off, when the answer had begun);
+//   - a request its caller gave up counts as 499 (StatusGone), not as a success or as the service's error;
+//   - text in the path or the query that Postgres could not store (a zero character, broken UTF-8) is answered 400.
 func Instrument(service string, next http.Handler) http.Handler {
 	logAccess := Getenv("ACCESS_LOG", "true") != "false"
 	m := metricsFor(service)
@@ -130,8 +171,23 @@ func Instrument(service string, next http.Handler) http.Handler {
 		m.inFlight.Add(1)
 		defer func() {
 			m.inFlight.Add(-1)
+			gone := errors.Is(r.Context().Err(), context.Canceled)
+			crash := recover()
+			if crash != nil && crash != http.ErrAbortHandler {
+				slog.Error("a request crashed", "method", r.Method, "path", loggable(r.URL.Path), "panic", fmt.Sprint(crash),
+					"stack", string(debug.Stack()), "request_id", id)
+				if sw.status == 0 {
+					WriteError(sw, http.StatusInternalServerError, "INTERNAL_ERROR", "Something went wrong. Please try again later.")
+					crash = nil // answered
+				}
+			}
 			status := sw.status
-			if status == 0 {
+			switch {
+			case gone && (status == 0 || status >= 500 || crash != nil):
+				status = StatusGone
+			case crash != nil:
+				status = http.StatusInternalServerError
+			case status == 0:
 				status = http.StatusOK
 			}
 			took := time.Since(start)
@@ -142,7 +198,14 @@ func Instrument(service string, next http.Handler) http.Handler {
 						"ms", took.Milliseconds(), "request_id", id)
 				}
 			}
+			if crash != nil { // the caller must see that the answer is not whole
+				panic(http.ErrAbortHandler)
+			}
 		}()
+		if !storableAddress(r) {
+			WriteError(sw, http.StatusBadRequest, "INVALID_INPUT", "The address contains a character that is not allowed.")
+			return
+		}
 		next.ServeHTTP(sw, r)
 	})
 }
