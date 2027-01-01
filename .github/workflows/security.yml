@@ -20,7 +20,10 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
-      # go.sum comes from go-sums.ps1; without one the modules are what is found today
-      - run: if [ -f go.sum ]; then go mod download && go mod verify; else go mod tidy; fi
+      # go.sum (go-sums.ps1 makes it) has the hash of every module. Without one the modules would be what is found today
+      - name: Modules
+        run: |
+          test -f go.sum || { echo "::error::There is no go.sum: run go-sums.ps1 next to the repositories and commit what it makes"; exit 1; }
+          go mod download && go mod verify
       # Go's own checker: only problems in code this service really calls, Go itself included
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
